@@ -30,8 +30,10 @@ def device_state(token, sn):
 
 
 def notify(text):
-    requests.get(f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}/sendMessage",
-                 params={"chat_id": os.environ["TG_CHAT_ID"], "text": text}, timeout=20)
+    r = requests.get(f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}/sendMessage",
+                     params={"chat_id": os.environ["TG_CHAT_ID"], "text": text}, timeout=20).json()
+    if not r.get("ok"):
+        print("Telegram sendMessage:", r.get("error_code"), r.get("description"), flush=True)
 
 
 def current_data(token, sn):
@@ -88,10 +90,18 @@ def bot_loop(sns, grid_key, grid_min):
     base = f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}"
     chat = str(os.environ["TG_CHAT_ID"])
     offset = None
-    requests.post(f"{base}/sendMessage", json={"chat_id": chat, "text": "Монітор Solarman запущено", "reply_markup": KEYBOARD}, timeout=20)
+    try:
+        s = requests.post(f"{base}/sendMessage", json={"chat_id": chat, "text": "Монітор Solarman запущено", "reply_markup": KEYBOARD}, timeout=20).json()
+        print("Telegram:", "ok" if s.get("ok") else f"ПОМИЛКА {s.get('error_code')} {s.get('description')}", flush=True)
+    except Exception as e:
+        print("Telegram недоступний:", e, flush=True)
     while True:
         try:
             r = requests.get(f"{base}/getUpdates", params={"timeout": 30, "offset": offset}, timeout=40).json()
+            if not r.get("ok"):
+                print("Telegram getUpdates:", r.get("error_code"), r.get("description"), flush=True)
+                time.sleep(10)
+                continue
             for u in r.get("result", []):
                 offset = u["update_id"] + 1
                 m = u.get("message") or {}
