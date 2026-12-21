@@ -82,7 +82,9 @@ def status_text(sns, grid_key, grid_min):
         bst = data.get("B_ST1", {}).get("value", "").strip()
         grid = "немає" if volt is not None and volt < grid_min else "є"
         lines.append(f"{head}\nМережа: {grid}" + (f", {volt:g} В" if volt is not None else "") +
-                     f"\nБатарея: {soc}% ({bst})\nСпоживання: {load} Вт")
+                     f"\nБатарея: {soc}% ({bst})\nСпоживання всієї хати: {load} Вт"
+                     f"\nСпожито за сьогодні: {data.get('Etdy_use1', {}).get('value')} кВт·год"
+                     f"\nСонце зараз: {data.get('DPi_t1', {}).get('value')} Вт")
     return "\n\n".join(lines)
 
 
