@@ -8,7 +8,7 @@ for line in (Path(__file__).parent / ".env").read_text(encoding="utf-8-sig").spl
 
 BASE = os.environ.get("SOLARMAN_BASE", "https://globalapi.solarmanpv.com")
 STATES = {1: "онлайн", 2: "тривога", 3: "ОФЛАЙН"}
-INTERVAL = int(os.environ.get("INTERVAL_SEC", "120"))
+INTERVAL = int(os.environ.get("INTERVAL_SEC", "180"))
 
 
 def get_token():
@@ -36,21 +36,24 @@ def notify(text):
         print("Telegram sendMessage:", r.get("error_code"), r.get("description"), flush=True)
 
 
-def current_data(token, sn):
+def fetch(token, sn):
     r = requests.post(f"{BASE}/device/v1.0/currentData", params={"language": "en"},
                       headers={"Authorization": f"bearer {token}"}, json={"deviceSn": sn}, timeout=20)
     r.raise_for_status()
     d = r.json()
+    state = d.get("deviceState")
     if not d.get("dataList"):
+        if state == 3:
+            return state, {}
         raise RuntimeError(f"currentData: {d.get('code')} {d.get('msg')}")
-    return d["dataList"]
+    return state, {x["key"]: x for x in d["dataList"]}
 
 
 def dump(sns):
     token = get_token()
     for sn in sns:
         print(f"== {sn} ==")
-        for d in current_data(token, sn):
+        for d in fetch(token, sn)[1].values():
             print(f'{d["key"]:<14} {d["name"]:<40} {d["value"]} {d.get("unit") or ""}')
 
 
@@ -70,11 +73,10 @@ def status_text(sns, grid_key, grid_min):
     lines = []
     for sn in sns:
         token = cached_token()
-        state = device_state(token, sn)
+        state, data = fetch(token, sn)
         if state == 3:
             lines.append("Даних немає, інвертор не на зв'язку.")
             continue
-        data = {d["key"]: d for d in current_data(token, sn)}
         volt = float(data[grid_key]["value"]) if grid_key in data else None
         soc = data.get("B_left_cap1", {}).get("value")
         bst = data.get("B_ST1", {}).get("value", "").strip()
@@ -119,28 +121,26 @@ def bot_loop(sns, grid_key, grid_min):
 def main():
     sns = [s.strip() for s in os.environ["SOLARMAN_DEVICE_SNS"].split(",") if s.strip()]
     grid_key, grid_min = os.environ.get("GRID_KEY"), float(os.environ.get("GRID_MIN_V", "50"))
-    last, grid_last, grid_cnt = {}, {}, {}
+    last, grid_last = {}, {}
     cached_token()
     threading.Thread(target=bot_loop, args=(sns, grid_key, grid_min), daemon=True).start()
     while True:
         try:
             token = cached_token()
             for sn in sns:
-                state = device_state(token, sn)
+                state, data = fetch(token, sn)
                 print(time.strftime("%H:%M:%S"), sn, state, flush=True)
                 if sn in last and state != last[sn]:
-                    notify(f"Пристрій {sn}: {STATES.get(state, state)}")
+                    notify(f"Інвертор не на зв'язку (Solarman: {STATES.get(state, state)})" if state == 3 else f"Інвертор знову на зв'язку ({STATES.get(state, state)})")
                 last[sn] = state
-                if grid_key and state != 3:
-                    volt = next((float(d["value"]) for d in current_data(token, sn) if d["key"] == grid_key), None)
-                    if volt is None:
-                        continue
+                if grid_key and state != 3 and grid_key in data:
+                    volt = float(data[grid_key]["value"])
                     ok = volt >= grid_min
                     print(f"   мережа {volt} В", flush=True)
-                    grid_cnt[sn] = grid_cnt.get(sn, 0) + 1 if ok != grid_last.get(sn, True) else 0
-                    if grid_cnt[sn] >= 2:
-                        grid_last[sn], grid_cnt[sn] = ok, 0
-                        notify(f"{sn}: світло {'З`ЯВИЛОСЬ' if ok else 'ЗНИКЛО'} (мережа {volt} В)")
+                    soc = data.get("B_left_cap1", {}).get("value")
+                    if sn in grid_last and ok != grid_last[sn]:
+                        notify(("Світло з'явилось" if ok else "Світло зникло") + f". Батарея: {soc}%")
+                    grid_last[sn] = ok
         except Exception as e:
             print("помилка:", e, flush=True)
         time.sleep(INTERVAL)
