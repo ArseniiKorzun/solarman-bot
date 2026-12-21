@@ -1,7 +1,7 @@
 import hashlib, os, sys, threading, time, requests
 from pathlib import Path
 
-for line in (Path(__file__).parent / ".env").read_text(encoding="utf-8").splitlines():
+for line in (Path(__file__).parent / ".env").read_text(encoding="utf-8-sig").splitlines():
     if "=" in line and not line.lstrip().startswith("#"):
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip())
