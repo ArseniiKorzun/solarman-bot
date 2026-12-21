@@ -1,4 +1,4 @@
-import hashlib, os, sys, threading, time, requests
+import hashlib, json, os, sys, threading, time, requests
 from pathlib import Path
 
 for line in (Path(__file__).parent / ".env").read_text(encoding="utf-8-sig").splitlines():
@@ -29,11 +29,37 @@ def device_state(token, sn):
     return r.json()["communication"]["deviceState"]
 
 
-def notify(text):
-    r = requests.get(f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}/sendMessage",
-                     params={"chat_id": os.environ["TG_CHAT_ID"], "text": text}, timeout=20).json()
+SUBS_FILE = Path(__file__).parent / "subscribers.json"
+_subs_lock = threading.Lock()
+
+
+def load_subs():
+    subs = json.loads(SUBS_FILE.read_text(encoding="utf-8")) if SUBS_FILE.exists() else []
+    for c in os.environ.get("TG_CHAT_ID", "").split(","):
+        if c.strip() and c.strip() not in subs:
+            subs.append(c.strip())
+    return subs
+
+
+def save_subs(subs):
+    SUBS_FILE.write_text(json.dumps(subs), encoding="utf-8")
+
+
+def tg(method, **payload):
+    r = requests.post(f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}/{method}", json=payload, timeout=40).json()
     if not r.get("ok"):
-        print("Telegram sendMessage:", r.get("error_code"), r.get("description"), flush=True)
+        print(f"Telegram {method}:", r.get("error_code"), r.get("description"), flush=True)
+    return r
+
+
+def notify(text):
+    with _subs_lock:
+        subs = load_subs()
+    for c in subs:
+        try:
+            tg("sendMessage", chat_id=c, text=text)
+        except Exception as e:
+            print("Telegram недоступний:", e, flush=True)
 
 
 def fetch(token, sn):
@@ -87,17 +113,16 @@ def status_text(sns, grid_key, grid_min):
 
 
 def bot_loop(sns, grid_key, grid_min):
-    base = f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}"
-    chat = str(os.environ["TG_CHAT_ID"])
+    password = os.environ.get("BOT_PASSWORD", "").strip()
     offset = None
-    try:
-        s = requests.post(f"{base}/sendMessage", json={"chat_id": chat, "text": "Монітор Solarman запущено", "reply_markup": KEYBOARD}, timeout=20).json()
-        print("Telegram:", "ok" if s.get("ok") else f"ПОМИЛКА {s.get('error_code')} {s.get('description')}", flush=True)
-    except Exception as e:
-        print("Telegram недоступний:", e, flush=True)
+    for c in load_subs():
+        try:
+            tg("sendMessage", chat_id=c, text="Монітор Solarman запущено", reply_markup=KEYBOARD)
+        except Exception as e:
+            print("Telegram недоступний:", e, flush=True)
     while True:
         try:
-            r = requests.get(f"{base}/getUpdates", params={"timeout": 30, "offset": offset}, timeout=40).json()
+            r = requests.get(f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}/getUpdates", params={"timeout": 30, "offset": offset}, timeout=40).json()
             if not r.get("ok"):
                 print("Telegram getUpdates:", r.get("error_code"), r.get("description"), flush=True)
                 time.sleep(10)
@@ -105,14 +130,35 @@ def bot_loop(sns, grid_key, grid_min):
             for u in r.get("result", []):
                 offset = u["update_id"] + 1
                 m = u.get("message") or {}
-                if str(m.get("chat", {}).get("id")) != chat:
+                chat, text = str(m.get("chat", {}).get("id")), (m.get("text") or "").strip()
+                if not chat or not text:
                     continue
-                if m.get("text") in ("Статус", "/status", "/start"):
+                with _subs_lock:
+                    subs = load_subs()
+                    parts = text.split(maxsplit=1)
+                    cmd = parts[0].lower()
+                    if cmd == "/start":
+                        if chat not in subs and password and (len(parts) < 2 or parts[1] != password):
+                            tg("sendMessage", chat_id=chat, text="Потрібен пароль: /start пароль")
+                            continue
+                        if chat not in subs:
+                            subs.append(chat)
+                            save_subs(subs)
+                        tg("sendMessage", chat_id=chat, text="Ви підписані на сповіщення про світло. Кнопка Статус нижче.", reply_markup=KEYBOARD)
+                        continue
+                    if cmd == "/stop":
+                        if chat in subs:
+                            save_subs([c for c in subs if c != chat])
+                        tg("sendMessage", chat_id=chat, text="Ви відписалися. Щоб підписатися знову: /start", reply_markup={"remove_keyboard": True})
+                        continue
+                    if chat not in subs:
+                        continue
+                if text in ("Статус", "/status"):
                     try:
-                        text = status_text(sns, grid_key, grid_min)
+                        reply = status_text(sns, grid_key, grid_min)
                     except Exception as e:
-                        text = f"Не вдалося отримати статус: {e}"
-                    requests.post(f"{base}/sendMessage", json={"chat_id": chat, "text": text, "reply_markup": KEYBOARD}, timeout=20)
+                        reply = f"Не вдалося отримати статус: {e}"
+                    tg("sendMessage", chat_id=chat, text=reply, reply_markup=KEYBOARD)
         except Exception as e:
             print("бот помилка:", e, flush=True)
             time.sleep(5)
