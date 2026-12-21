@@ -71,19 +71,16 @@ def status_text(sns, grid_key, grid_min):
     for sn in sns:
         token = cached_token()
         state = device_state(token, sn)
-        head = f"Інвертор {sn}: {STATES.get(state, state)}"
         if state == 3:
-            lines.append(head + "\nДаних немає, інвертор не на зв'язку.")
+            lines.append("Даних немає, інвертор не на зв'язку.")
             continue
         data = {d["key"]: d for d in current_data(token, sn)}
         volt = float(data[grid_key]["value"]) if grid_key in data else None
         soc = data.get("B_left_cap1", {}).get("value")
-        load = data.get("E_Puse_t1", {}).get("value")
         bst = data.get("B_ST1", {}).get("value", "").strip()
         grid = "немає" if volt is not None and volt < grid_min else "є"
-        lines.append(f"{head}\nМережа: {grid}" + (f", {volt:g} В" if volt is not None else "") +
-                     f"\nБатарея: {soc}% ({bst})\nСпоживання всієї хати: {load} Вт"
-                     f"\nСонце зараз: {data.get('DPi_t1', {}).get('value')} Вт")
+        lines.append(f"Мережа: {grid}" + (f", {volt:g} В" if volt is not None else "") +
+                     f"\nБатарея: {soc}% ({bst})")
     return "\n\n".join(lines)
 
 
